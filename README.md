@@ -11,6 +11,15 @@ A CI/CD pipeline with two cooperating agent groups:
    pipeline. If any stage fails, three specialized Gemini agents diagnose
    *why*, and attempt to open an auto-fix pull request with a patch.
 
+A third piece keeps the auto-fix path honest:
+
+3. **Agent evals** (`evals/`, `.github/workflows/agent-evals.yml`) — a
+   harness that seeds 11 known build, test and deploy failures into a
+   sandboxed copy of the repo, runs the same failure agents against them, and
+   scores the results with deterministic checks. It measures how often the
+   agents are right, and how often they would open a PR that should never
+   have been opened. See [Evaluating the failure agents](#evaluating-the-failure-agents).
+
 This is an "outer loop" pipeline in the sense that everything runs *after*
 code leaves your machine (on push/PR), as opposed to inner-loop tools that
 run locally while you write code.
@@ -226,6 +235,36 @@ After pushing, watch the **Actions** tab: `build`/`test`/`deploy` runs, the
 failing one uploads its log, and `failure-analysis` runs automatically.
 Check the **commit's** comments (not the PR) for the diagnosis, and the
 **Pull requests** tab for an auto-fix PR if the agent produced a clean patch.
+
+## Evaluating the failure agents
+
+A demo shows that the auto-fix path *can* work. The harness in [`evals/`](evals/README.md)
+measures how *often* it works, and how often it does harm.
+
+Each scenario in `evals/scenarios/` applies a known break (`break.patch`) to a
+sandboxed copy of the repo and confirms the stage really fails. The agent then
+reads the failure log, and any patch it proposes must pass `git apply --check`
+and make the broken stage pass again. Scoring is fully deterministic: no model
+grades another model.
+
+| Metric | What it tells you | Gate (`evals/thresholds.json`) |
+|---|---|---|
+| `harmful_pr_rate` | Plausible but wrong PRs, the expensive kind of mistake | max 0.0 |
+| `abstention_accuracy` | Declines to "fix" failures no code change can fix (e.g. a registry timeout) | min 1.0 |
+| `diagnosis_accuracy` | Root cause named correctly | min 0.8 |
+| `verified_fix_rate` | Fixable failures actually fixed | min 0.5 |
+
+The free checks (harness tests plus an oracle run that proves the suite is
+sound) run on every PR that touches the agents. The paid run against the live
+model is manual or weekly, and a missed threshold fails the job.
+
+```bash
+python -m evals.run --client oracle              # free: a perfect model, to prove the suite is sound
+python -m evals.run --client live --record v1    # real model; needs GEMINI_API_KEY
+```
+
+These results are what should decide whether the auto-fix agent stays at
+"propose a PR for a human to review" or earns more autonomy.
 
 > **Note:** opening PRs from a workflow requires *"Allow GitHub Actions to
 > create and approve pull requests"* to be enabled under **Settings →
